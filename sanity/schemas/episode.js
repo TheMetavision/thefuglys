@@ -55,7 +55,7 @@ export default {
       name: 'youtubeId',
       title: 'YouTube Video ID',
       type: 'string',
-      description: 'Extracted from URL for embedding (e.g. XgwfSjIJre4)',
+      description: 'Extracted from URL for embedding (e.g. TR_2deg61UQ)',
     },
     {
       name: 'thumbnail',

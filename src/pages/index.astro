@@ -21,7 +21,7 @@ const youtubeChannelUrl = settings?.youtubeChannelUrl || 'https://www.youtube.co
 
 // The trailer thumbnail is self-hosted so nothing loads from YouTube before play.
 // A trailer ID from Sanity is used only when its thumbnail is in /video-thumbs/.
-const DEFAULT_TRAILER_ID = 'XgwfSjIJre4';
+const DEFAULT_TRAILER_ID = 'TR_2deg61UQ';
 const sanityTrailerId = settings?.trailerYoutubeId?.trim();
 const trailerId = sanityTrailerId && /^[\w-]{6,20}$/.test(sanityTrailerId)
   && fs.existsSync(path.join(process.cwd(), 'public', 'video-thumbs', `${sanityTrailerId}.jpg`))
@@ -87,7 +87,7 @@ const pitsCards = worldLocations.map((loc: any) => ({
         <div class="heading-rule"></div>
         <p class="page-intro">{positioningLine}</p>
         <div class="hero-ctas home-scene__ctas">
-          <a href="https://www.youtube.com/shorts/XgwfSjIJre4" target="_blank" rel="noopener noreferrer" class="hero-cta hero-cta--solid">WATCH OUR TRAILER</a>
+          <a href="https://youtu.be/TR_2deg61UQ" target="_blank" rel="noopener noreferrer" class="hero-cta hero-cta--solid">WATCH OUR TRAILER</a>
           <a href="/media" class="hero-cta hero-cta--outline">EXPLORE MEDIA</a>
         </div>
       </div>
