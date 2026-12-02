@@ -58,7 +58,7 @@ export default {
       name: 'trailerYoutubeId',
       title: 'Trailer YouTube ID',
       type: 'string',
-      description: 'Video ID for the homepage trailer (e.g. XgwfSjIJre4). Needs a matching thumbnail at public/video-thumbs/<id>.jpg, otherwise the homepage keeps the current trailer.',
+      description: 'Video ID for the homepage trailer (e.g. TR_2deg61UQ). Needs a matching thumbnail at public/video-thumbs/<id>.jpg, otherwise the homepage keeps the current trailer.',
     },
     {
       name: 'socialLinks',
