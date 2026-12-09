@@ -3,13 +3,20 @@
  * code (FUG- / RAT- / MEOW- / BIKE-), then this brand's MailerLite
  * "<XX> - Customers" group, whose automation sends the emails.
  *
- * WHEN. Once per order, at the FIRST email that tells the customer something
- * has shipped:
+ * WHEN. Once per order, at the first of:
  *
  *   merchandise   Printful's package_shipped, after the "It's shipped" email
- *                 (printful-webhook.mjs, through printful-shipped.mjs)
- *   wall art      the in-house dispatch email, by hand or at Sendcloud's
- *                 first scan (dispatch-email.mjs afterDispatchEmail)
+ *                 (printful-webhook.mjs, through printful-shipped.mjs).
+ *                 Printful never reports delivery, so shipped is the signal.
+ *   wall art      the carrier's Delivered for the wall-art parcels
+ *                 (shipmentResult.state 'delivered' / shipmentResult.deliveredAt,
+ *                 written only by the tracking webhook: shipping-events.mjs).
+ *                 NOT the dispatch email, which goes when In-house Status is
+ *                 set to Dispatched by hand -- on Pixel8 that sent "Did it
+ *                 arrive safely?" for a parcel the carrier never scanned
+ *                 (P8-XLR5CIKB, Dec 2026). The dispatch email still calls this
+ *                 (trigger 'wallart'); it does nothing until delivery.
+ *                 Wall art sent by hand with no Sendcloud label never starts it.
  *   mixed order   whichever of those comes first; every later package or
  *                 the other half finds the claim and does nothing
  *
@@ -33,6 +40,16 @@ import { friendCodeFor } from './referral.mjs';
 import { addShippedCustomer } from './mailerlite-customer.mjs';
 import { orderRefFor } from './order-ref.mjs';
 import { setting } from './site-config.mjs';
+
+/**
+ * Has the wall art reached the buyer? Only the carrier's word counts
+ * (shipmentResult, written by the tracking webhook) -- never In-house Status,
+ * never time elapsed.
+ */
+export function wallArtDelivered(order) {
+  const r = order?.shipmentResult || {};
+  return r.state === 'delivered' || Boolean(r.deliveredAt);
+}
 
 /** The referral code on an earlier order from this email, if any. */
 export const EARLIER_CODE_QUERY =
@@ -71,6 +88,7 @@ export async function startPostDelivery({ sanity, id, trigger, log = console }, 
       if (!fresh) { skip = 'order not found'; return null; }
       if (fresh.postDeliveryStartedAt) { skip = 'already started'; return null; }
       if (marketingRefused(fresh.marketingConsent)) { skip = 'refused'; return null; }
+      if (trigger === 'wallart' && !wallArtDelivered(fresh)) { skip = 'wall art not delivered yet'; return null; }
       return { set: { postDeliveryStartedAt: new Date(now()).toISOString() } };
     });
     // The fresh, full order as it was claimed: never a caller's projection.

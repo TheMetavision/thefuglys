@@ -21,7 +21,11 @@
  *     claims the order first);
  *   - every parcel delivered: shipmentResult.deliveredAt (the 14-day return
  *     window counts from it), state delivered;
- *   - exception / returned to sender: the team is emailed.
+ *   - the team is emailed only when the classifier says a human should act
+ *     (shipping-status.mjs: a problem status, returned to sender, cancelled,
+ *     or the carrier's own problem text); transit noise never alerts.
+ *   - every parcel delivered: the post-delivery sequence starts for the wall
+ *     art (trigger 'wallart'), unless Printful's shipped email started it.
  *
  * Return ("kind": "return", matched by returnRef): the return request's
  * events, In transit, and Ready to collect when it reaches Alan's collection
@@ -30,12 +34,13 @@
  * All writes go through server-patch.mjs (published + draft).
  */
 import { createHash } from 'node:crypto';
-import { classifyStatus, isCarrierScan } from './tracking-status.mjs';
+import { classifyEvent, isCarrierScan } from './tracking-status.mjs';
 import { mapCarrier } from './parcel-plan.mjs';
 import { sendDispatchEmail } from './dispatch-email.mjs';
 import { readDecideWrite } from './server-patch.mjs';
 import { orderRefFor, normaliseOrderRef } from './order-ref.mjs';
 import { sendEmail, parcelAlertEmail, returnReadyEmail, returnAlertEmail } from './shipping-emails.mjs';
+import { startPostDelivery } from './post-delivery.mjs';
 
 const EVENT_CAP = 30;
 
@@ -81,18 +86,19 @@ export async function findShipmentDoc(sanity, orderRef) {
 
 /** The decision for one event against one order. Pure, so the table is testable. */
 export function parcelEventPatch(doc, event, { now = Date.now() } = {}) {
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind; // null: delayed / information / unrecognised -- no status change
+  const rec = eventRecord(event, kind ?? verdict.category);
   const result = doc.shipmentResult || {};
   const events = Array.isArray(result.events) ? result.events : [];
-  const effects = { kind, duplicate: false, firstScan: false, alert: false, delivered: false, dispatched: Boolean(result.dispatchedAt), parcel: null };
+  const effects = { kind: kind ?? verdict.category, verdict, duplicate: false, firstScan: false, alert: false, delivered: false, dispatched: Boolean(result.dispatchedAt), parcel: null };
   if (events.some((x) => x._key === rec._key)) return { effects: { ...effects, duplicate: true }, set: null };
 
   const parcels = (result.parcels || []).map((p) => ({ ...p }));
   const parcel = parcels.find((p) => String(p.parcelRef) === String(event.parcelRef))
     || parcels.find((p) => event.parcelId != null && String(p.parcelId) === String(event.parcelId));
   if (parcel) {
-    parcel.status = kind;
+    if (kind) parcel.status = kind;
     parcel.statusText = event.status || undefined;
     if (event.trackingNumber) parcel.trackingNumber = event.trackingNumber;
     if (event.trackingUrl) parcel.trackingUrl = event.trackingUrl;
@@ -130,15 +136,15 @@ export function parcelEventPatch(doc, event, { now = Date.now() } = {}) {
       set['shipmentResult.state'] = 'delivered';
     }
   }
-  if (kind === 'exception' || kind === 'returned_to_sender') {
+  if (verdict.alert) {
     effects.alert = true;
-    set['shipmentResult.state'] = kind;
+    if (kind === 'exception' || kind === 'returned_to_sender') set['shipmentResult.state'] = kind;
   }
   return { effects, set };
 }
 
 export async function applyParcelEvent(event, deps) {
-  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail } = deps;
+  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail, postDelivery = startPostDelivery } = deps;
   const found = await findShipmentDoc(sanity, event.orderRef);
   if (!found) {
     log.warn(`shipping-event: no order ${event.orderRef} — ignored`);
@@ -156,7 +162,7 @@ export async function applyParcelEvent(event, deps) {
   const resend = getResend();
   if (effects.alert) {
     const who = { ref, id: doc._id, name: doc.customerName, email: doc.customerEmail, test: doc.test === true };
-    const sent = await sendEmail(resend, parcelAlertEmail(who, effects.parcel, event, effects.kind));
+    const sent = await sendEmail(resend, parcelAlertEmail(who, effects.parcel, event, effects.kind, effects.verdict));
     if (!sent.ok) log.error(`shipping-event: ${ref} alert email not sent: ${sent.error}`);
   }
 
@@ -167,7 +173,14 @@ export async function applyParcelEvent(event, deps) {
   if (effects.dispatched && !doc.dispatchEmailSentAt) {
     emailed = await sendDispatch({ id: found.id, sanity, getResend, log });
   }
+  /* Wall art delivered, on the carrier's word: the post-delivery sequence
+     (referral code + MailerLite) starts here, not at the dispatch email.
+     Its own claim makes it once only (Printful's shipped email may already
+     have started it for a mixed order); it never throws. */
+  if (effects.delivered) await postDelivery({ sanity, id: found.id, trigger: 'wallart', log });
+
   log.log(`shipping-event: ${ref} parcel ${event.parcelRef} ${event.statusCode} ${effects.kind}`
+    + `${effects.alert ? ' ALERT' : ''}${effects.verdict?.review ? ` REVIEW ${effects.verdict.reason}` : ''}`
     + `${effects.duplicate ? ' (repeat)' : ''}${effects.firstScan ? ' first scan' : ''}${effects.delivered ? ' all delivered' : ''}`
     + `${emailed ? ` dispatch email: ${emailed.reason}` : ''}`);
   // A failed email is retried by the service only if we say so.
@@ -178,10 +191,11 @@ export async function applyParcelEvent(event, deps) {
 /* ------------------------------------------------------------------ returns */
 
 export function returnEventPatch(ret, event, { now = Date.now() } = {}) {
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind;
+  const rec = eventRecord(event, kind ?? verdict.category);
   const events = Array.isArray(ret.events) ? ret.events : [];
-  const effects = { kind, becameReady: false, alert: false };
+  const effects = { kind: kind ?? verdict.category, verdict, becameReady: false, alert: false };
   if (events.some((x) => x._key === rec._key)) return { effects, set: null };
   const iso = new Date(now).toISOString();
   const set = { events: capped([...events, rec]) };
@@ -198,7 +212,7 @@ export function returnEventPatch(ret, event, { now = Date.now() } = {}) {
     else if (s === 'ready_to_collect') { set.status = 'received'; set.receivedAt = iso; }
   }
   if (set.status === 'ready_to_collect') { set.readyToCollectAt = iso; effects.becameReady = true; }
-  if (kind === 'exception' || kind === 'returned_to_sender') effects.alert = true;
+  if (verdict.alert) effects.alert = true;
   return { effects, set };
 }
 

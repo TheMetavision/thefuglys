@@ -49,6 +49,13 @@ Read `docs/SHIPPING.md`. In short:
   carrier/tracking. Server fields: `shipmentResult`, dispatch-email stamps;
   written with `_shared/server-patch.mjs` (published + draft).
 - One dispatch-email module with an atomic claim: `_shared/dispatch-email.mjs`.
+- Tracking statuses: `_shared/shipping-status.mjs` (status NAME first, id only
+  as a fallback; unrecognised = quiet) via `_shared/tracking-status.mjs`.
+  Never add guessed ids (62990 was guessed "Refused by recipient"; it is Evri's
+  "At sorting centre"). Stalls send no webhook: `shipping-sweep` (hourly,
+  `_shared/shipping-sweep.mjs`) emails the team once per stall and stamps
+  `parcels[].stallAlertedAt`. Those three files are identical on EVERY brand
+  site, pinned by `tests/shipping-shared-modules.test.mjs`: change all, re-pin all.
 
 
 ---
@@ -57,9 +64,11 @@ Read `docs/SHIPPING.md`. In short:
 
 Ported from Pixel8. In short:
 
-- At the FIRST shipping email (Printful package_shipped after "It's shipped",
-  or the wall-art dispatch email, by hand or Sendcloud first scan), once per
-  order: the buyer's referral code and the MailerLite "<XX> - Customers"
+- Once per order, at the first of: Printful package_shipped (merch; Printful
+  never reports delivery) or the carrier's Delivered for the wall art
+  (`shipmentResult`, from the tracking webhook) -- NOT the wall-art dispatch
+  email, which a hand-set In-house Status sends before any scan (Pixel8
+  P8-XLR5CIKB, Dec 2026). Hand-sent wall art with no label never starts it: the buyer's referral code and the MailerLite "<XX> - Customers"
   group (`_shared/post-delivery.mjs`). Claimed with `postDeliveryStartedAt`
   via readDecideWrite / serverPatch; never blocks or undoes the email.
 - Brand values (BRAND_KEY, code prefixes, coupon ids, MailerLite group id,

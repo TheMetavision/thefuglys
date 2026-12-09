@@ -24,7 +24,7 @@ import {
 } from '../netlify/functions/_shared/referral.mjs';
 import { optOutMetadata, consentFromSession, marketingRefused, referralEmailAllowed } from '../netlify/functions/_shared/marketing-consent.mjs';
 import { customerPayload, addShippedCustomer, productTitleFor, contentsFor, fieldKeys } from '../netlify/functions/_shared/mailerlite-customer.mjs';
-import { startPostDelivery, EARLIER_CODE_QUERY } from '../netlify/functions/_shared/post-delivery.mjs';
+import { startPostDelivery, wallArtDelivered, EARLIER_CODE_QUERY } from '../netlify/functions/_shared/post-delivery.mjs';
 import {
   rewardReferrer, rewardEmail, checkReferral, referralNote, normEmail, EARLIER_ORDER_QUERY,
   SELF_REFERRAL, REPEAT_CUSTOMER, LOOKUP_FAILED,
@@ -121,6 +121,9 @@ const order = (over = {}) => ({
   ],
   ...over,
 });
+
+/** Wall art the carrier has delivered: what a 'wallart' start waits for. */
+const DELIVERED = { shipmentResult: { state: 'delivered', dispatchedAt: '2026-11-02T10:00:00Z', deliveredAt: '2026-11-03T10:00:00Z', parcels: [{ parcelRef: '1', labelId: 'L1', status: 'delivered' }] } };
 
 /** Answers the GROQ the code under test runs, against the fake's store. */
 function groq(q, p, store) {
@@ -519,7 +522,7 @@ test('post-delivery: an order from before the box is still added (service emails
 });
 
 test('post-delivery: a new order with the box left unticked sends marketing_ok = yes', async () => {
-  const sanity = fakeSanity({ [ORDER_ID]: order({ marketingConsent: 'not_asked' }) }, { fetch: groq });
+  const sanity = fakeSanity({ [ORDER_ID]: order({ marketingConsent: 'not_asked', ...DELIVERED }) }, { fetch: groq });
   const sent = [];
   const fetchFn = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 201, text: async () => '' }; };
   const deps = { ...pd().deps, addCustomer: (o, x) => addShippedCustomer(o, x, { MAILERLITE_API_KEY: 'k' }, fetchFn) };
@@ -584,7 +587,7 @@ test('post-delivery: a code from an earlier order (same email, any case) is reus
 });
 
 test('post-delivery: Stripe down still adds the buyer (no code); problems recorded for Studio', async () => {
-  const sanity = fakeSanity({ [ORDER_ID]: order() }, { fetch: groq });
+  const sanity = fakeSanity({ [ORDER_ID]: order(DELIVERED) }, { fetch: groq });
   const d = pd({ stripe: fakeStripe({ failPromos: true }), mlResult: { ok: false, status: 422, error: 'unknown field' } });
   const r = await startPostDelivery({ sanity, id: ORDER_ID, trigger: 'wallart', log: quiet }, d.deps);
   assert.equal(r.referralCode, '');
@@ -643,12 +646,17 @@ test('Printful first: the first package email starts it (merch); the second pack
   assert.equal(d.stripe.calls.promos.length, 1);
 });
 
-test('wall art first: the dispatch email starts it (wallart); Printful packages after do not', async () => {
+test('wall art first: the dispatch email alone does not start it; the carrier delivering it does; Printful packages after do not', async () => {
   const sanity = fakeSanity({ [ORDER_ID]: order() }, { fetch: groq });
   const d = pd();
   const w = wired(sanity, d);
   w.markWallArtDispatched();
   assert.equal((await w.dispatch()).sent, true);
+  assert.equal(d.ml.length, 0, 'dispatched by hand: not delivered, nothing starts');
+  assert.equal(sanity.store.get(ORDER_ID).postDeliveryStartedAt, undefined);
+  // The tracking webhook records delivery, then starts it (shipping-events.mjs).
+  Object.assign(sanity.store.get(ORDER_ID), DELIVERED);
+  await startPostDelivery({ sanity, id: ORDER_ID, trigger: 'wallart', log: quiet }, d.deps);
   assert.equal(d.ml.length, 1);
   assert.equal(d.ml[0].firstShipped, 'wallart');
   await w.printful(printfulReq(PKG1));
@@ -1015,4 +1023,29 @@ test('the shared post-delivery modules carry no brand names (identical in the fo
 test('referralConfig reads site-config (env override allowed, as every setting)', () => {
   assert.equal(referralConfig({}).friendPrefix, C.REFERRAL_FRIEND_PREFIX);
   assert.equal(referralConfig({ REFERRAL_FRIEND_PREFIX: 'TEST' }).friendPrefix, 'TEST');
+});
+
+/* ------------------------------------------------------------------ wall art waits for the carrier */
+
+test('wall art: In-house Status Dispatched with a label but no scan never starts it (the P8-XLR5CIKB case)', async () => {
+  const sanity = fakeSanity({ [ORDER_ID]: order({ inhouseStatus: 'dispatched', shipmentResult: { state: 'label_created', parcels: [{ parcelRef: '1', labelId: 'L1', status: 'pre_transit' }] } }) }, { fetch: groq });
+  const d = pd();
+  const r = await startPostDelivery({ sanity, id: ORDER_ID, trigger: 'wallart', log: quiet }, d.deps);
+  assert.equal(r.skipped, 'wall art not delivered yet');
+  assert.equal(d.ml.length, 0);
+  assert.equal(sanity.store.get(ORDER_ID).postDeliveryStartedAt, undefined);
+});
+
+test('merchandise is unchanged: Printful shipped still starts it, delivered or not', async () => {
+  const sanity = fakeSanity({ [ORDER_ID]: order() }, { fetch: groq });
+  const d = pd();
+  await startPostDelivery({ sanity, id: ORDER_ID, trigger: 'merch', log: quiet }, d.deps);
+  assert.equal(d.ml.length, 1);
+});
+
+test('wallArtDelivered: the carrier\'s word only', () => {
+  assert.equal(wallArtDelivered(order({ inhouseStatus: 'dispatched' })), false);
+  assert.equal(wallArtDelivered(order({ shipmentResult: { state: 'in_transit' } })), false);
+  assert.equal(wallArtDelivered(order({ shipmentResult: { state: 'delivered' } })), true);
+  assert.equal(wallArtDelivered(order({ shipmentResult: { deliveredAt: '2026-11-03T10:00:00Z' } })), true);
 });

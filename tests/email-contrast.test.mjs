@@ -195,6 +195,8 @@ const EMAILS = {
   shipmentProblemEmail: () => E.shipmentProblemEmail(who, 'Sendcloud: no shipping method for band B2 to GB\n(422 Unprocessable)').html,
   'parcelAlertEmail (delivery problem)': () => E.parcelAlertEmail(who, parcels[0], event, 'delivery_problem').html,
   'parcelAlertEmail (returned to sender)': () => E.parcelAlertEmail(who, parcels[0], event, 'returned_to_sender').html,
+  'parcelAlertEmail (classifier verdict)': () => E.parcelAlertEmail(who, parcels[0], event, 'exception', { category: 'problem', alert: true, reason: 'Delivery attempt failed' }).html,
+  stallAlertEmail: () => E.stallAlertEmail(who, { subject: '#M3N4O5P6: parcel 1 has not moved', lines: ['label created 50h ago with no carrier scan — parcel may not have been collected', 'Nothing has been sent to the customer about this.'] }).html,
   newReturnEmail: () => E.newReturnEmail(ret).html,
   'newReturnEmail (no band chosen)': () => E.newReturnEmail({ ...ret, band: '' }).html,
   returnProblemEmail: () => E.returnProblemEmail(ret, 'No label: the return has no parcel band').html,
@@ -270,7 +272,7 @@ test('readableOn keeps a colour that passes and otherwise moves it to the neares
 
 test('the shipping-emails inventory: every exported email is listed above', () => {
   const builders = Object.keys(E).filter((k) => /Email$/.test(k) && k !== 'sendEmail' && typeof E[k] === 'function');
-  assert.equal(builders.length, 13, builders.join(', '));
+  assert.equal(builders.length, 14, builders.join(', '));
   for (const name of builders) assert.ok(Object.keys(EMAILS).some((k) => k === name || k.startsWith(`${name} `)), `${name} is covered`);
 });
 

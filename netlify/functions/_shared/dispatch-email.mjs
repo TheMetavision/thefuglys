@@ -188,8 +188,9 @@ export function orderNotDue(order) {
 /**
  * Hook for anything that must follow the dispatch email. Runs once per order,
  * after the send is marked, on every dispatch path. Never throws.
- * Starts the post-delivery sequence (wall art shipped first, unless Printful's
- * email already started it).
+ * Asks the post-delivery sequence to start (trigger 'wallart'); it waits for
+ * the carrier's Delivered, so at dispatch this normally does nothing and
+ * shipping-events.mjs starts it on delivery (post-delivery.mjs).
  */
 export async function afterDispatchEmail(order, { log = console, sanity, start = startPostDelivery } = {}) {
   try {
