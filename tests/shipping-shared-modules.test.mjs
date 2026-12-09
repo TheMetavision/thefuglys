@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 const PINNED = {
   'shipping-status.mjs': '3f639646ad41ccf893b02ca886ad3287a3822519bb77eb2b9259011c75969dda',
   'tracking-status.mjs': '1c22cdef98792cc6b71d71eff969b2de0d8128f158ef17dc8abee81532e2f1c3',
-  'shipping-sweep.mjs': '802208e36671d1eb9b09f0bb5179de10fbf8d9cbd796b29e9e8fad3c067c544e',
+  'shipping-sweep.mjs': '981d164ec98bf8040c61fa3c6e990cc34892f255b05f0111923cfd0d9daf3a6e',
 };
 
 for (const [file, want] of Object.entries(PINNED)) {

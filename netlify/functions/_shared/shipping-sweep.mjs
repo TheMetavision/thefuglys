@@ -14,6 +14,9 @@
  *   - It returns the tally; the function turns it into a Response.
  *   - refFor(order) names the order in subjects and logs (default: the
  *     query's orderNumber), so each site can use its own reference style.
+ *   - query: a site whose shipment data lives elsewhere (Comic Strip Canvas
+ *     keeps it under order.shipment) passes its own GROQ, projected into
+ *     exactly the shape OPEN_ORDERS returns. Default: OPEN_ORDERS.
  *     This file is identical on every brand site; keep it that way.
  *
  * WHY THIS EXISTS
@@ -109,14 +112,15 @@ export function categoriseParcel(order, parcel) {
  * @param {Function} deps.sendTeamAlert ({ subject, lines, order }) => Promise; throws if not sent
  * @param {Function} deps.stamp         (orderId, parcelRef, iso) => Promise
  * @param {Function} [deps.refFor]   order => the reference shown in subjects and logs
+ * @param {string}   [deps.query]    GROQ returning OPEN_ORDERS' shape; takes $openStates
  * @param {Date}   [deps.now]
  * @param {object} [deps.log]
  * @returns {Promise<{ok: boolean, tally?: object, error?: string}>}
  */
-export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new Date(), log = console, refFor = (o) => o.orderNumber }) {
+export async function runShippingSweep({ sanity, sendTeamAlert, stamp, now = new Date(), log = console, refFor = (o) => o.orderNumber, query = OPEN_ORDERS }) {
   let orders;
   try {
-    orders = await sanity.fetch(OPEN_ORDERS, { openStates: OPEN_STATES });
+    orders = await sanity.fetch(query, { openStates: OPEN_STATES });
   } catch (err) {
     log.error(`shipping-sweep: query failed: ${err.message}`);
     return { ok: false, error: 'query failed' };
