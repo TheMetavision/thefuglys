@@ -8,8 +8,12 @@
  *
  * Flow:
  *   1. Validate request (POST, JSON body, required fields)
- *   2. Honeypot check (`botcheck` must be empty)
- *   3. Rate-limit by hashed IP (3 submissions per 10 minutes per IP)
+ *   2. Bot checks (_shared/contact-guard.mjs): origin, page URI, honeypots,
+ *      time-to-submit, Cloudflare Turnstile, link count -- skipped only for
+ *      Check-BrandEndpoints.ps1 (X-Endpoint-Check header)
+ *   3. Rate limits in Netlify Blobs: per IP (3 / 10 min, 10 / day), per email
+ *      address (2 / day), and a site-wide daily breaker (CONTACT_DAILY_MAX)
+ *      that saves submissions but stops emailing once tripped
  *   4. Write a Sanity doc (status: 'new', generated refCode)
  *   5. Send notification email to the team via Resend (best-effort)
  *   6. Send acknowledgement email to the customer via Resend (best-effort)
@@ -42,6 +46,12 @@ import { setting } from './_shared/site-config.mjs';
 import { brandLook } from './_shared/dispatch-email.mjs';
 import { teamLogoBar } from './_shared/shipping-emails.mjs';
 import { readableOn } from './_shared/readable-colour.mjs';
+import { connectLambda } from '@netlify/blobs';
+import { verifyTurnstile } from './_shared/turnstile.mjs';
+import {
+  MAX_URLS, originOk, pageUriOk, trippedHoneypot, tooFast, countUrls,
+  isEndpointCheck, ipLimit, emailLimit, underDailyMax, mayAcknowledge, mayAlert, logBlocked,
+} from './_shared/contact-guard.mjs';
 
 // ── CORS — restrict to the live origin + localhost for dev ───────────────
 const ALLOWED_ORIGINS = [
@@ -191,6 +201,13 @@ export function buildAckHtml(brand, { firstName, refCode, subject, message }) {
 export const handler = async (event) => {
   const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
   const headers = corsHeaders(origin);
+  // Legacy (event) handler: Blobs needs its context handed over explicitly.
+  try { connectLambda(event); } catch { /* local runs without Blobs: limits fail open */ }
+  // What a blocked submission gets back: indistinguishable from a real success.
+  const discard = (check) => {
+    logBlocked(check);
+    return { statusCode: 200, headers, body: JSON.stringify({ success: true, refCode: generateRefCode() }) };
+  };
 
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers, body: '' };
   if (event.httpMethod !== 'POST') {
@@ -237,9 +254,37 @@ export const handler = async (event) => {
     return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: 'Invalid request body.' }) };
   }
 
-  // Honeypot — silently 200 so bots think they succeeded
-  if (typeof payload.botcheck === 'string' && payload.botcheck.length > 0) {
-    return { statusCode: 200, headers, body: JSON.stringify({ success: true, refCode: 'MSG-IGNORED' }) };
+  // ── Bot checks (see _shared/contact-guard.mjs) ──────────────────
+  // Cheap checks first, so a bot never costs a siteverify call.
+  const endpointCheck = isEndpointCheck(event.headers);
+  if (!endpointCheck) {
+    if (!originOk(event.headers)) return discard('origin');
+    if (trippedHoneypot(payload)) return discard('honeypot');
+    if (!pageUriOk(payload.pageUri)) return discard('pageuri');
+    if (tooFast(payload)) return discard('timing');
+
+    const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY || '';
+    if (!TURNSTILE_SECRET_KEY) {
+      // Fail closed, like CSC: an unset secret must not silently drop the check.
+      console.error('contact endpoint misconfigured: TURNSTILE_SECRET_KEY is not set');
+      return { statusCode: 503, headers, body: JSON.stringify({ success: false, error: 'The contact form is temporarily unavailable. Please email us directly.' }) };
+    }
+    const token = sanitiseString(payload.turnstileToken || payload['cf-turnstile-response'] || '', 2048);
+    if (!token) {
+      logBlocked('turnstile');
+      return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: 'Anti-spam check missing. Please complete the challenge and try again.' }) };
+    }
+    const verdict = await verifyTurnstile(TURNSTILE_SECRET_KEY, token, extractIp(event));
+    if (!verdict.ok) {
+      logBlocked('turnstile');
+      return { statusCode: verdict.status, headers, body: JSON.stringify({ success: false, error: verdict.error }) };
+    }
+
+    // Counted on the raw body, before sanitiseString truncates it.
+    if (countUrls(typeof payload.message === 'string' ? payload.message : '') > MAX_URLS) {
+      logBlocked('urls');
+      return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: `Your message contains too many links (maximum ${MAX_URLS}). Please remove some and try again.` }) };
+    }
   }
 
   const name = sanitiseString(payload.name, 120);
@@ -275,25 +320,20 @@ export const handler = async (event) => {
   });
   const resend = new Resend(RESEND_API_KEY);
 
-  // ── Rate-limit: 3 submissions per IP per rolling 10 minutes ─────
+  // ── Rate limits + daily breaker (Netlify Blobs; fail open) ──────
   const ip = extractIp(event);
   const submitterIp = hashIp(ip);
-  try {
-    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    const recentCount = await sanity.fetch(
-      `count(*[_type == "contactSubmission" && submitterIp == $h && submittedAt > $since])`,
-      { h: submitterIp, since: tenMinAgo }
-    );
-    if (recentCount >= 3) {
-      return {
-        statusCode: 429,
-        headers,
-        body: JSON.stringify({ success: false, error: 'Too many submissions \u2014 please try again shortly.' }),
-      };
-    }
-  } catch (err) {
-    // A failed rate-limit check shouldn't block legitimate submissions.
-    console.warn('rate-limit check failed (continuing):', err && err.message);
+  let emailsAllowed = true;
+  if (!endpointCheck) {
+    const ipHit = await ipLimit(ip);
+    if (ipHit) return discard(ipHit);
+    const emailHit = await emailLimit(email);
+    if (emailHit) return discard(emailHit);
+    // Over the daily maximum the submission is still saved (Studio ->
+    // Contact submissions), but nothing is emailed: the Resend allowance is
+    // shared with order and shipping emails.
+    emailsAllowed = await underDailyMax();
+    if (!emailsAllowed) logBlocked('breaker');
   }
 
   // ── Write to Sanity ─────────────────────────────────────────────
@@ -334,6 +374,26 @@ export const handler = async (event) => {
   const firstName = firstNameOf(name);
   const fromAddress = NOTIFICATION_FROM || `${BRAND_NAME} <no-reply@example.com>`;
 
+  if (!emailsAllowed) {
+    if (await mayAlert()) {
+      try {
+        await resend.emails.send({
+          from: fromAddress,
+          to: NOTIFICATION_TO,
+          subject: `[${BRAND_NAME}] Contact form emails paused for today`,
+          text:
+            `The contact form passed its daily limit (CONTACT_DAILY_MAX, default 30), so it has ` +
+            `stopped sending notifications and acknowledgements until midnight UTC. ` +
+            `Submissions are still being saved: check Contact submissions in the Studio. ` +
+            `A sudden jump like this usually means a bot run.`,
+        });
+      } catch (err) {
+        console.error('breaker alert email failed:', err && err.message);
+      }
+    }
+    return { statusCode: 200, headers, body: JSON.stringify({ success: true, refCode }) };
+  }
+
   // ── Team notification (best-effort — submission already saved) ──
   try {
     await resend.emails.send({
@@ -356,7 +416,9 @@ export const handler = async (event) => {
   }
 
   // ── Customer acknowledgement (best-effort — submission already saved) ──
-  try {
+  // At most one per address per day, so the form cannot be used to flood
+  // someone else's inbox.
+  if (endpointCheck || (await mayAcknowledge(email))) try {
     await resend.emails.send({
       from: setting('EMAIL_FROM'),
       to: email,

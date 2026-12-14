@@ -1,4 +1,11 @@
 ---
+// Cloudflare Turnstile (spam defence, Dec 2026). The site key is public and is
+// baked in at BUILD time, the same variable /returns uses: changing it in
+// Netlify needs a redeploy. /api/contact refuses submissions without a token.
+const TURNSTILE_SITE_KEY = import.meta.env.TURNSTILE_SITE_KEY || process.env.TURNSTILE_SITE_KEY || '';
+if (!TURNSTILE_SITE_KEY) {
+  console.warn('[contact] TURNSTILE_SITE_KEY is not set - the form renders without Turnstile and /api/contact will refuse its submissions.');
+}
 import SceneHero from '../components/SceneHero.astro';
 import { socialImg } from '../lib/sanityImage';
 const HERO_IMG = '/images/heroes/contact.webp';
@@ -58,6 +65,30 @@ import Newsletter from '../components/Newsletter.astro';
                 <textarea id="message" name="message" class="form-input form-textarea" placeholder="Tell us what's on your mind..." required aria-describedby="message-error"></textarea>
                 <p class="field-error" id="message-error" hidden>Write us a message.</p>
               </div>
+
+              {TURNSTILE_SITE_KEY && (
+                <div class="form-group">
+                  <div
+                    class="cf-turnstile contact-turnstile"
+                    data-sitekey={TURNSTILE_SITE_KEY}
+                    data-theme="dark"
+                    data-action="contact"
+                    data-response-field-name="cf-turnstile-response"
+                  ></div>
+                  <script is:inline async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>
+                </div>
+              )}
+
+              {/* Bot traps, kept as the last fields so autofill never groups them
+                  with name/email (CSC lost real enquiries that way). Off-screen
+                  wrapper rather than display:none, a meaningless name, and out of
+                  the tab order and accessibility tree. Astro comment so the note
+                  never ships in the page. */}
+              <div aria-hidden="true" style="position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden;">
+                <label for="fg-extra-note">Extra note</label>
+                <input type="text" id="fg-extra-note" name="fg_extra_note" tabindex="-1" autocomplete="off" aria-hidden="true" />
+              </div>
+              <input type="hidden" name="fg_ts_load" id="fg-ts-load" value="" />
 
               <!-- Disabled until the script at the end of the page is listening. -->
               <button type="submit" class="btn btn-primary form-submit" id="form-submit" disabled>
@@ -182,6 +213,21 @@ import Newsletter from '../components/Newsletter.astro';
     var retryBtn = document.getElementById('retry-btn');
     var sendAnotherBtn = document.getElementById('send-another-btn');
     var errorDetail = document.getElementById('form-error-detail');
+    var turnstileWidget = form.querySelector('.cf-turnstile');
+    var tsLoad = document.getElementById('fg-ts-load');
+    // Load stamp for the time-to-submit check (same clock as the submit stamp).
+    if (tsLoad) tsLoad.value = String(Date.now());
+    function turnstileToken() {
+      var field = form.querySelector('input[name="cf-turnstile-response"]');
+      return field && field.value ? field.value.trim() : '';
+    }
+    // A Turnstile token is single-use, so every attempt gets a fresh one.
+    function resetTurnstile() {
+      var ts = window.turnstile;
+      if (turnstileWidget && ts && typeof ts.reset === 'function') {
+        try { ts.reset(turnstileWidget); } catch (e) { /* not rendered yet */ }
+      }
+    }
 
     function showSending(on) {
       if (submitBtn) submitBtn.disabled = on;
@@ -275,6 +321,10 @@ import Newsletter from '../components/Newsletter.astro';
       if (inFlight || sent) return;
       showResult(null);
       if (!validateFields()) return;
+      if (turnstileWidget && !turnstileToken()) {
+        showResult('error', 'Please wait for the anti-spam check under the message box to finish, then press Send again.');
+        return;
+      }
       inFlight = true;
       showSending(true);
 
@@ -287,6 +337,10 @@ import Newsletter from '../components/Newsletter.astro';
         // Honeypot is a checkbox — only present in FormData when checked.
         // Bots typically tick or fill every input including hidden ones.
         botcheck: data.get('botcheck') ? 'on' : '',
+        fg_extra_note: String(data.get('fg_extra_note') || ''),
+        fg_ts_load: String(data.get('fg_ts_load') || ''),
+        fg_ts_submit: String(Date.now()),
+        turnstileToken: turnstileToken(),
         pageUri: window.location.href,
       };
 
@@ -309,6 +363,7 @@ import Newsletter from '../components/Newsletter.astro';
       } finally {
         inFlight = false;
         showSending(false);
+        resetTurnstile();
       }
     });
 
@@ -671,4 +726,5 @@ import Newsletter from '../components/Newsletter.astro';
       width: 100%;
     }
   }
+  .contact-turnstile { min-height: 65px; }
 </style>
