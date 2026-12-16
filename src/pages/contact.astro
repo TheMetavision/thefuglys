@@ -1,11 +1,4 @@
 ---
-// Cloudflare Turnstile (spam defence, Dec 2026). The site key is public and is
-// baked in at BUILD time, the same variable /returns uses: changing it in
-// Netlify needs a redeploy. /api/contact refuses submissions without a token.
-const TURNSTILE_SITE_KEY = import.meta.env.TURNSTILE_SITE_KEY || process.env.TURNSTILE_SITE_KEY || '';
-if (!TURNSTILE_SITE_KEY) {
-  console.warn('[contact] TURNSTILE_SITE_KEY is not set - the form renders without Turnstile and /api/contact will refuse its submissions.');
-}
 import SceneHero from '../components/SceneHero.astro';
 import { socialImg } from '../lib/sanityImage';
 const HERO_IMG = '/images/heroes/contact.webp';
@@ -14,6 +7,14 @@ import Layout from '../layouts/Layout.astro';
 import Nav from '../components/Nav.astro';
 import Footer from '../components/Footer.astro';
 import Newsletter from '../components/Newsletter.astro';
+
+// Cloudflare Turnstile (spam defence, Dec 2026). The site key is public and is
+// baked in at BUILD time, the same variable /returns uses: changing it in
+// Netlify needs a redeploy. /api/contact refuses submissions without a token.
+const TURNSTILE_SITE_KEY = import.meta.env.TURNSTILE_SITE_KEY || process.env.TURNSTILE_SITE_KEY || '';
+if (!TURNSTILE_SITE_KEY) {
+  console.warn('[contact] TURNSTILE_SITE_KEY is not set - the form renders without Turnstile and /api/contact will refuse its submissions.');
+}
 ---
 
 <Layout title="Get In Touch — The Fuglys" description="Get in touch with The Fuglys team. General enquiries, licensing, press, and collaboration opportunities." ogImage={socialImg(HERO_IMG)}>
